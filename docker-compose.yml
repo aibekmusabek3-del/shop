@@ -255,7 +255,7 @@ services:
     depends_on:
       - prometheus
     restart: on-failure
-    mem_limit: 200m
+    mem_limit: 512m
     networks: [backend]
 
   postgres-exporter:
