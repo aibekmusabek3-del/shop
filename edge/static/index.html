@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Мини-магазин</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <header>
+        <div class="brand">SHOP<span>.</span></div>
+        <div class="online">Облачный мини-магазин</div>
+    </header>
+
+    <main>
+        <section class="hero">
+            <div class="eyebrow">CLOUD APPLICATION</div>
+            <h1>Мини-магазин</h1>
+            <p>Каталог товаров и оформление заказов</p>
+            <div class="authors">Тамирлан и Айбек</div>
+        </section>
+
+        <section class="metrics">
+            <article>
+                <small>Edge CDN</small>
+                <strong id="edge">—</strong>
+            </article>
+            <article>
+                <small>Redis Cache</small>
+                <strong id="redis">—</strong>
+            </article>
+            <article>
+                <small>Сервер приложения</small>
+                <strong id="instance">—</strong>
+            </article>
+            <article>
+                <small>Время запроса</small>
+                <strong id="duration">—</strong>
+            </article>
+        </section>
+
+        <section class="catalog">
+            <div class="toolbar">
+                <div>
+                    <h2>Каталог товаров</h2>
+                    <p id="count">Загрузка...</p>
+                </div>
+                <div class="filters">
+                    <select id="category" aria-label="Категория"></select>
+                    <button id="refresh">Обновить</button>
+                </div>
+            </div>
+
+            <div id="notice" role="status"></div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Название</th>
+                            <th>Цена</th>
+                            <th>Остаток</th>
+                            <th>Действие</th>
+                        </tr>
+                    </thead>
+                    <tbody id="products"></tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        Мини-магазин · FastAPI · PostgreSQL · Redis · RabbitMQ · Nginx
+    </footer>
+
+    <script>
+        const $ = id => document.getElementById(id);
+        const category = $("category");
+
+        for (let i = 1; i <= 50; i++) {
+            const option = document.createElement("option");
+            option.value = i;
+            option.textContent = "Категория " + i;
+            category.appendChild(option);
+        }
+
+        function showMetric(id, value) {
+            const el = $(id);
+            el.textContent = value || "—";
+            el.className = value === "HIT" ? "hit" :
+                           value === "MISS" ? "miss" : "";
+        }
+
+        function notify(message, error = false) {
+            $("notice").textContent = message;
+            $("notice").className = error ? "error" : "success";
+        }
+
+        async function loadProducts() {
+            $("refresh").disabled = true;
+            category.disabled = true;
+            $("count").textContent = "Загрузка...";
+            const started = performance.now();
+
+            try {
+                const response = await fetch(
+                    "/products?category_id=" +
+                    category.value + "&limit=20",
+                    {cache: "no-store"}
+                );
+
+                if (!response.ok) {
+                    throw new Error("HTTP " + response.status);
+                }
+
+                const products = await response.json();
+
+                showMetric("edge",
+                    response.headers.get("X-Cache-Status"));
+                showMetric("redis",
+                    response.headers.get("X-Cache"));
+                showMetric("instance",
+                    response.headers.get("X-Instance"));
+
+                $("duration").textContent =
+                    Math.round(performance.now() - started) + " мс";
+
+                $("products").replaceChildren();
+
+                for (const product of products) {
+                    const row = document.createElement("tr");
+
+                    const values = [
+                        product.id,
+                        product.name,
+                        Number(product.price).toLocaleString(
+                            "ru-RU",
+                            {minimumFractionDigits: 2,
+                             maximumFractionDigits: 2}
+                        ),
+                        product.stock
+                    ];
+
+                    for (const value of values) {
+                        const cell = document.createElement("td");
+                        cell.textContent = value;
+                        row.appendChild(cell);
+                    }
+
+                    const action = document.createElement("td");
+                    const button = document.createElement("button");
+
+                    button.textContent = "Купить";
+                    button.disabled = product.stock <= 0;
+                    button.onclick = () => buy(product.id, button);
+
+                    action.appendChild(button);
+                    row.appendChild(action);
+                    $("products").appendChild(row);
+                }
+
+                $("count").textContent =
+                    "Показано товаров: " + products.length;
+
+            } catch (error) {
+                $("products").replaceChildren();
+                $("count").textContent = "Ошибка загрузки";
+                notify(error.message, true);
+            } finally {
+                $("refresh").disabled = false;
+                category.disabled = false;
+            }
+        }
+
+        async function buy(productId, button) {
+            button.disabled = true;
+            button.textContent = "Отправка...";
+
+            try {
+                const response = await fetch("/orders", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        product_id: productId,
+                        quantity: 1
+                    })
+                });
+
+                if (response.status !== 202) {
+                    throw new Error("HTTP " + response.status);
+                }
+
+                const cache =
+                    response.headers.get("X-Cache-Status");
+
+                notify(
+                    "Заказ принят в обработку. Товар №" +
+                    productId + ". HTTP 202. CDN: " +
+                    (cache || "—")
+                );
+
+                button.textContent = "Принято";
+
+            } catch (error) {
+                notify("Ошибка заказа: " + error.message, true);
+                button.textContent = "Купить";
+                button.disabled = false;
+            }
+        }
+
+        category.addEventListener("change", loadProducts);
+        $("refresh").addEventListener("click", loadProducts);
+
+        loadProducts();
+    </script>
+</body>
+</html>

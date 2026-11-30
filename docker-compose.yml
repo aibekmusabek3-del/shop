@@ -203,8 +203,6 @@ services:
       INSTANCE_NAME: app3
   lb:
     image: nginx:alpine
-    ports:
-      - "8080:80"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
@@ -213,15 +211,98 @@ services:
       - app3
     restart: on-failure
     networks: [backend]
+  edge:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./edge/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./edge/static:/usr/share/nginx/html/static:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - lb
+    restart: on-failure
+    mem_limit: 128m
+    networks: [backend]
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=6h
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: on-failure
+    mem_limit: 200m
+    networks: [backend]
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    restart: on-failure
+    mem_limit: 200m
+    networks: [backend]
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:latest
+    profiles: [monitoring]
+    environment:
+      DATA_SOURCE_NAME: "postgresql://shop:shop@pg-primary:5432/shop?sslmode=disable"
+    depends_on:
+      - pg-primary
+    restart: on-failure
+    mem_limit: 64m
+    networks: [backend]
+
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    profiles: [monitoring]
+    environment:
+      REDIS_ADDR: "redis://172.30.0.11:6379"
+      REDIS_EXPORTER_IS_CLUSTER: "true"
+    depends_on:
+      - redis-1
+    restart: on-failure
+    mem_limit: 64m
+    networks: [backend]
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:latest
+    profiles: [monitoring]
+    command:
+      - --nginx.scrape-uri=http://lb/stub_status
+    depends_on:
+      - lb
+    restart: on-failure
+    mem_limit: 32m
+    networks: [backend]
+
   k6:
     image: grafana/k6:0.57.0
     profiles: [test]
     environment:
-      BASE_URL: http://lb
+      BASE_URL: http://edge
     volumes:
       - ./k6:/scripts:ro
     networks: [backend]
 volumes:
+  prometheus-data:
+  grafana-data:
   pg-primary-data:
     external: true
     name: shop_pgdata

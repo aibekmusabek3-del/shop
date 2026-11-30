@@ -11,6 +11,14 @@ from redis.asyncio.cluster import RedisCluster
 from cache import Cache
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
+from time import perf_counter
+from fastapi.responses import PlainTextResponse
+from prometheus_client import (
+    Counter,
+    Histogram,
+    generate_latest,
+    CONTENT_TYPE_LATEST,
+)
 
 # --- Настройки из переменных окружения ---
 # По умолчанию — база на этом компьютере (для запуска без Docker)
@@ -44,12 +52,68 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Мини-магазин", lifespan=lifespan)
 
 
+REQUESTS = Counter(
+    "app_requests_total",
+    "Total HTTP requests",
+    ["method", "route", "status"],
+)
+
+REQUEST_DURATION = Histogram(
+    "app_request_duration_seconds",
+    "HTTP request duration in seconds",
+    ["method", "route"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1,
+             0.25, 0.5, 1, 2.5, 5),
+)
+
+CACHE_REQUESTS = Counter(
+    "app_cache_total",
+    "Redis cache results",
+    ["result"],
+)
+
+
 @app.middleware("http")
-async def add_instance_header(request: Request, call_next):
-    # К каждому ответу добавляем имя воркера
-    response = await call_next(request)
-    response.headers["X-Instance"] = INSTANCE
-    return response
+async def collect_metrics(request: Request, call_next):
+    started = perf_counter()
+    status = 500
+
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Instance"] = INSTANCE
+
+        if request.url.path != "/metrics":
+            cache_result = response.headers.get("X-Cache", "").lower()
+            if cache_result in ("hit", "miss"):
+                CACHE_REQUESTS.labels(result=cache_result).inc()
+
+        return response
+
+    finally:
+        if request.url.path != "/metrics":
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", "unknown")
+
+            REQUESTS.labels(
+                method=request.method,
+                route=route_path,
+                status=str(status),
+            ).inc()
+
+            REQUEST_DURATION.labels(
+                method=request.method,
+                route=route_path,
+            ).observe(perf_counter() - started)
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    return PlainTextResponse(
+        generate_latest(),
+        media_type=CONTENT_TYPE_LATEST,
+    )
+
 
 
 class OrderIn(BaseModel):
